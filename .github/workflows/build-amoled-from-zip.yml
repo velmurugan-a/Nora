@@ -1,0 +1,95 @@
+name: Build Nora AMOLED APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Extract Nora source ZIP
+        run: |
+          unzip -q Nora-AMOLED-Source-Lite.zip -d /tmp/nora-source
+          cp -a /tmp/nora-source/Nora-AMOLED/. .
+          test -f package.json
+          test -f app.config.ts
+
+      - name: Apply AMOLED native theme
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("app.config.ts")
+          s = p.read_text()
+          needle = "    userInterfaceStyle: 'dark',\n"
+          addition = """    userInterfaceStyle: 'dark',
+              androidStatusBar: {
+                backgroundColor: '#000000',
+                barStyle: 'light-content',
+                translucent: false,
+              },
+              androidNavigationBar: {
+                backgroundColor: '#000000',
+                barStyle: 'light-content',
+                borderColor: '#000000',
+                enforceContrast: false,
+              },
+          """
+          if "androidNavigationBar:" not in s:
+              if needle not in s:
+                  raise SystemExit("Could not locate userInterfaceStyle in app.config.ts")
+              s = s.replace(needle, addition, 1)
+              p.write_text(s)
+
+          p = Path("lib/dynamic-palette.android.ts")
+          s = p.read_text()
+          old = "  return { light, dark }\n"
+          new = """  // Nora AMOLED: make dark neutral surfaces truly black while preserving
+          // light neutral shades for readable text and icons.
+          for (const family of ['zinc', 'gray', 'slate'] as const) {
+            dark[`${family}-800`] = '#000000'
+            dark[`${family}-900`] = '#000000'
+            dark[`${family}-950`] = '#000000'
+            dark[`${family}-700`] = '#1A1A1A'
+          }
+          return { light, dark }
+          """
+          if "Nora AMOLED: make dark neutral surfaces truly black" not in s:
+              if old not in s:
+                  raise SystemExit("Could not locate dynamic palette return point")
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+          PY
+
+      - name: Install dependencies and generate Android project
+        run: |
+          bun link
+          bun install --frozen-lockfile
+          bun bundle:es
+          bun expo prebuild -p android --clean --no-install
+
+      - name: Build debug APK
+        run: ./gradlew assembleFullDebug --stacktrace
+        working-directory: android
+
+      - name: Upload installable APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nora-AMOLED-APK
+          path: android/app/build/outputs/apk/full/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
